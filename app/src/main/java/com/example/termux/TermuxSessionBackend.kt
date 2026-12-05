@@ -293,8 +293,16 @@ class TermuxSessionHandle(
             val transcript = screen.activeTranscriptRows.coerceAtMost(MAX_SCROLLBACK_READ)
             val visible = ArrayList<List<TerminalCell>>(rows)
             val scrollback = ArrayList<List<TerminalCell>>(transcript)
-            for (y in -transcript until 0) scrollback.add(readRow(screen, y, cols))
-            for (y in 0 until rows) visible.add(readRow(screen, y, cols))
+            val scrollWraps = ArrayList<Boolean>(transcript)
+            val visibleWraps = ArrayList<Boolean>(rows)
+            for (y in -transcript until 0) {
+                scrollback.add(readRow(screen, y, cols))
+                scrollWraps.add(screen.getLineWrap(y))
+            }
+            for (y in 0 until rows) {
+                visible.add(readRow(screen, y, cols))
+                visibleWraps.add(screen.getLineWrap(y))
+            }
             TerminalScreenBuffer(
                 cols = cols,
                 rows = rows,
@@ -302,6 +310,8 @@ class TermuxSessionHandle(
                 cursorCol = em.cursorCol,
                 visibleRows = visible,
                 scrollbackRows = scrollback,
+                scrollbackWraps = scrollWraps,
+                visibleWraps = visibleWraps,
             )
         } catch (_: Exception) {
             TerminalScreenBuffer(cols = 1, rows = 1, cursorRow = 0, cursorCol = 0, visibleRows = listOf(listOf(TerminalCell.EMPTY)))
