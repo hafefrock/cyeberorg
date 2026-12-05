@@ -29,10 +29,23 @@ data class TerminalScreenBuffer(
     val cursorRow: Int,
     val cursorCol: Int,
     val visibleRows: List<List<TerminalCell>>,
-    val scrollbackRows: List<List<TerminalCell>> = emptyList()
+    val scrollbackRows: List<List<TerminalCell>> = emptyList(),
+    /** Per row: true when the text continues on the next row (a soft-wrapped long line). Empty = unknown. */
+    val scrollbackWraps: List<Boolean> = emptyList(),
+    val visibleWraps: List<Boolean> = emptyList()
 ) {
     val totalRowCount: Int
         get() = scrollbackRows.size + visibleRows.size
+
+    /** True when row [absIndex] is soft-wrapped onto the row below it (same logical line). */
+    fun isWrapped(absIndex: Int): Boolean {
+        val sbSize = scrollbackRows.size
+        return if (absIndex < sbSize) {
+            scrollbackWraps.getOrElse(absIndex) { false }
+        } else {
+            visibleWraps.getOrElse(absIndex - sbSize) { false }
+        }
+    }
 
     fun getRow(absIndex: Int): List<TerminalCell> {
         val sbSize = scrollbackRows.size
@@ -142,6 +155,20 @@ data class TerminalGridSelection(
     val start: TerminalGridPoint get() = if (anchor <= focus) anchor else focus
     val end: TerminalGridPoint get() = if (anchor <= focus) focus else anchor
 
+    companion object {
+        /** Selection covering the whole logical line (all soft-wrapped rows) that contains [row]. */
+        fun logicalLine(buffer: TerminalScreenBuffer, row: Int): TerminalGridSelection? {
+            val total = buffer.totalRowCount
+            if (total == 0) return null
+            var first = row.coerceIn(0, total - 1)
+            var last = first
+            while (first > 0 && buffer.isWrapped(first - 1)) first--
+            while (last < total - 1 && buffer.isWrapped(last)) last++
+            val lastCol = (buffer.getRow(last).size - 1).coerceAtLeast(0)
+            return TerminalGridSelection(TerminalGridPoint(first, 0), TerminalGridPoint(last, lastCol))
+        }
+    }
+
     fun contains(row: Int, col: Int): Boolean {
         val p = TerminalGridPoint(row, col)
         return p >= start && p <= end
@@ -157,7 +184,8 @@ data class TerminalGridSelection(
         val out = StringBuilder()
         val lineBuf = StringBuilder()
         for (r in minRow..maxRow) {
-            if (r > minRow) out.append('\n')
+            // Rows that are one soft-wrapped long line are joined without a line break.
+            if (r > minRow && !buffer.isWrapped(r - 1)) out.append('\n')
             val rowCells = buffer.getRow(r)
             if (rowCells.isEmpty()) continue
             val cStart = if (r == minRow) start.col.coerceIn(0, rowCells.lastIndex) else 0
@@ -168,8 +196,11 @@ data class TerminalGridSelection(
                     lineBuf.append(rowCells[c].char)
                 }
                 var endTrim = lineBuf.length
-                while (endTrim > 0 && lineBuf[endTrim - 1].isWhitespace()) {
-                    endTrim--
+                // Only the last row of a logical line has padding to trim; wrapped rows are full.
+                if (!buffer.isWrapped(r)) {
+                    while (endTrim > 0 && lineBuf[endTrim - 1].isWhitespace()) {
+                        endTrim--
+                    }
                 }
                 if (endTrim > 0) {
                     out.append(lineBuf, 0, endTrim)
@@ -204,4 +235,3 @@ data class TerminalGridSelection(
         return lines.joinToString("\n").trim()
     }
 }
-
