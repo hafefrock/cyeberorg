@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.ManageSearch
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Summarize
 import androidx.compose.material3.Icon
@@ -355,6 +356,8 @@ fun TerminalConsoleView(
     var gridSelection by remember { mutableStateOf<TerminalGridSelection?>(null) }
     var dismissedErrorToken by remember { mutableStateOf<String?>(null) }
     var selectionStartedThisGesture by remember { mutableStateOf(false) }
+    var selDragPos by remember { mutableStateOf<Offset?>(null) }
+    var selEdgeDir by remember { mutableIntStateOf(0) }
 
     val persistedFontSizeSp = TerminalFontConfig.normalizeFontSizeSp(fontSizeSp)
     var activePreviewFontSizeSp by remember { mutableStateOf<Float?>(null) }
@@ -420,6 +423,35 @@ fun TerminalConsoleView(
     val latestBuffer by rememberUpdatedState(screenBuffer)
     val latestCellMetrics by rememberUpdatedState(cellMetrics)
     val latestScrollbackOffset by rememberUpdatedState(scrollbackOffset)
+
+    // Moves the free end of the selection to the cell under [pos] (used while dragging a selection).
+    val updateSelectionFocus: (Offset) -> Unit = update@{ pos ->
+        val buf = latestBuffer ?: return@update
+        val totalRows = buf.totalRowCount
+        if (totalRows <= 0) return@update
+        val metrics = latestCellMetrics
+        val sbOffset = latestScrollbackOffset
+        val endIdx = (totalRows - sbOffset).coerceIn(0, totalRows)
+        val startIdx = if (sbOffset > 0) {
+            (endIdx - buf.rows).coerceAtLeast(0)
+        } else {
+            buf.scrollbackRows.size
+        }
+        val visRow = (pos.y / metrics.cellHeightPx).toInt().coerceIn(0, (buf.rows - 1).coerceAtLeast(0))
+        val absRow = (startIdx + visRow).coerceIn(0, totalRows - 1)
+        val col = (pos.x / metrics.cellWidthPx).toInt().coerceIn(0, (buf.cols - 1).coerceAtLeast(0))
+        gridSelection = gridSelection?.copy(focus = TerminalGridPoint(absRow, col))
+    }
+
+    // Holding the finger at the top/bottom edge while selecting keeps scrolling the screen.
+    LaunchedEffect(selEdgeDir) {
+        while (selEdgeDir != 0) {
+            val maxScroll = latestBuffer?.scrollbackRows?.size ?: 0
+            scrollbackOffset = (scrollbackOffset + selEdgeDir).coerceIn(0, maxScroll)
+            delay(70)
+            selDragPos?.let { updateSelectionFocus(it) }
+        }
+    }
     val latestOnPaneFocused by rememberUpdatedState(onPaneFocused)
     val latestPersistedFontSizeSp by rememberUpdatedState(persistedFontSizeSp)
     val latestEffectiveFontSizeSp by rememberUpdatedState(effectiveFontSizeSp)
@@ -619,28 +651,30 @@ fun TerminalConsoleView(
                                     focus = TerminalGridPoint(absRow, wordEndCol)
                                 )
                             },
-                            onDragEnd = { selectionStartedThisGesture = false },
-                            onDragCancel = { selectionStartedThisGesture = false },
+                            onDragEnd = {
+                                selectionStartedThisGesture = false
+                                selEdgeDir = 0
+                                selDragPos = null
+                            },
+                            onDragCancel = {
+                                selectionStartedThisGesture = false
+                                selEdgeDir = 0
+                                selDragPos = null
+                            },
                             onDrag = { change, _ ->
                                 if (isPinchInProgress) return@detectDragGesturesAfterLongPress
                                 change.consume()
                                 val buf = latestBuffer ?: return@detectDragGesturesAfterLongPress
-                                val totalRows = buf.totalRowCount
-                                if (totalRows <= 0) return@detectDragGesturesAfterLongPress
                                 val metrics = latestCellMetrics
-                                val sbOffset = latestScrollbackOffset
-                                val endIdx = (totalRows - sbOffset).coerceIn(0, totalRows)
-                                val startIdx = if (sbOffset > 0) {
-                                    (endIdx - buf.rows).coerceAtLeast(0)
-                                } else {
-                                    buf.scrollbackRows.size
+                                val gridHeightPx = metrics.cellHeightPx * buf.rows
+                                val edgePx = metrics.cellHeightPx * 1.5f
+                                selDragPos = change.position
+                                selEdgeDir = when {
+                                    change.position.y < edgePx -> 1
+                                    change.position.y > gridHeightPx - edgePx && latestScrollbackOffset > 0 -> -1
+                                    else -> 0
                                 }
-                                val visRow = (change.position.y / metrics.cellHeightPx).toInt().coerceIn(0, (buf.rows - 1).coerceAtLeast(0))
-                                val absRow = (startIdx + visRow).coerceIn(0, totalRows - 1)
-                                val col = (change.position.x / metrics.cellWidthPx).toInt().coerceIn(0, (buf.cols - 1).coerceAtLeast(0))
-                                gridSelection = gridSelection?.copy(
-                                    focus = TerminalGridPoint(absRow, col)
-                                )
+                                updateSelectionFocus(change.position)
                             }
                         )
                     }
@@ -965,6 +999,18 @@ fun TerminalConsoleView(
                 ) {
                     TerminalSelectionToolbar(
                         aiEnabled = aiEnabled,
+                        onSelectLine = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            val buf = screenBuffer
+                            val sel = gridSelection
+                            if (buf != null && sel != null) {
+                                val first = TerminalGridSelection.logicalLine(buf, sel.start.row)
+                                val last = TerminalGridSelection.logicalLine(buf, sel.end.row)
+                                if (first != null && last != null) {
+                                    gridSelection = TerminalGridSelection(first.start, last.end)
+                                }
+                            }
+                        },
                         onCopy = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onCopySelection(selectedText)
@@ -1428,6 +1474,7 @@ private fun TerminalFixWithAiChip(
 @Composable
 private fun TerminalSelectionToolbar(
     aiEnabled: Boolean,
+    onSelectLine: () -> Unit,
     onCopy: () -> Unit,
     onShare: () -> Unit,
     onAskAi: () -> Unit,
@@ -1462,6 +1509,14 @@ private fun TerminalSelectionToolbar(
                 horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                ChipMiniAction(
+                    label = stringResource(R.string.terminal_sel_line),
+                    icon = Icons.Default.SelectAll,
+                    color = tokens.accent,
+                    showLabel = true,
+                    onClick = onSelectLine,
+                    modifier = Modifier.testTag("selection_line_btn")
+                )
                 ChipMiniAction(
                     label = stringResource(R.string.terminal_sel_copy),
                     icon = Icons.Default.ContentCopy,
